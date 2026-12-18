@@ -15,7 +15,7 @@ permissions:
   pull-requests: write
 
 jobs: 
-  test:
+  build:
     permissions:
       id-token: write
 
@@ -30,11 +30,54 @@ jobs:
         client-id: ${{ secrets.AZURE_CLIENT_ID }}
         tenant-id: ${{ secrets.AZURE_TENANT_ID }}
         subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-  
-    - name: Azure CLI script
+    
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
+      with:
+        python-version: 3.13      
+        cache: 'pip'
+    - run: pip install mkdocs-material 
+    - run: pip install --user -r requirements.txt
+
+    - name: Download font assets
       uses: azure/cli@v2
       with:
         azcliversion: latest
         inlineScript: |
-          az account show
-          # You can write your Azure CLI inline scripts here.
+          mkdir -p docs/overrides/assets/fonts
+          az storage blob download-batch \
+            --account-name viyaforgeassets \
+            --source fonts \
+            --destination docs/overrides/assets/fonts \
+            --auth-mode login \
+            --overwrite true
+
+    - run: mkdir -p config/en
+    - run: cp template/mkdocs.template config/en/mkdocs.yml
+    - run: sed -i -e 's/LANG/en/g' config/en/mkdocs.yml
+    - run: bash template/generate-nav-tree.sh docs/en config/en/mkdocs.yml
+    - run: NO_MKDOCS_2_WARNING=1 mkdocs build -f config/en/mkdocs.yml
+    - run: cp docs/index.html site/
+    - name: Upload site artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: site
+        path: site/
+
+  spellcheck:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download site artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site/
+      - name: Run Vale spellcheck
+        uses: vale-cli/vale-action@v3
+        with:
+          files: docs/en
+          reporter: github-pr-review
+          fail_on_error: true
+          vale_flags: "--config .vale/.vale.ini"
